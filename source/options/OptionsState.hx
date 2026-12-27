@@ -36,6 +36,8 @@ class OptionsState extends MusicBeatState
 				MusicBeatState.switchState(new options.NoteOffsetState());
 			case 'Language':
 				openSubState(new options.LanguageSubState());
+			default:
+				scripting.CustomStates.openOptions(label);
 		}
 	}
 
@@ -59,9 +61,12 @@ class OptionsState extends MusicBeatState
 		grpOptions = new FlxTypedGroup<Alphabet>();
 		add(grpOptions);
 
+		for (path in scripting.CustomStates.categories())
+			options.push(scripting.CustomStates.fileName(path));
+
 		for (num => option in options)
 		{
-			var optionText:Alphabet = new Alphabet(0, 0, Language.getPhrase('options_$option', option), true);
+			var optionText:Alphabet = new Alphabet(0, 0, Language.getPhrase('options_$option', option.replace('OptionsCategory', '')), true);
 			optionText.screenCenter();
 			optionText.y += (92 * (num - (options.length / 2))) + 45;
 			grpOptions.add(optionText);
@@ -117,6 +122,7 @@ class OptionsState extends MusicBeatState
 		{
 			item.targetY = num - curSelected;
 			item.alpha = 0.6;
+			if (options.length > 7) item.y = 325 + item.targetY * 92;
 			if (item.targetY == 0)
 			{
 				item.alpha = 1;
