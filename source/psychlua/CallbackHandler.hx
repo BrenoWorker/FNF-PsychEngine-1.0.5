@@ -8,12 +8,21 @@ class CallbackHandler
 		try
 		{
 			//trace('calling $fname');
-			var cbf:Dynamic = Lua_helper.callbacks.get(fname);
+			var cbf:Dynamic = null;
+			var menu:Bool = false;
+			for (script in scripting.MenuLua.active)
+				if(script.lua == l)
+				{
+					cbf = script.callbacks.get(fname);
+					menu = true;
+					break;
+				}
+			if(!menu) cbf = Lua_helper.callbacks.get(fname);
 
 			//Local functions have the lowest priority
 			//This is to prevent a "for" loop being called in every single operation,
 			//so that it only loops on reserved/special functions
-			if(cbf == null) 
+			if(cbf == null && !menu) 
 			{
 				//trace('checking last script');
 				var last:FunkinLua = FunkinLua.lastCalledScript;
