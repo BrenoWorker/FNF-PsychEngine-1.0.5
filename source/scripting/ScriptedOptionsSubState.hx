@@ -29,10 +29,7 @@ class ScriptedOptionsSubState extends BaseOptionsMenu
 			var option = new Option(name, description, key, kind, choices);
 			option.defaultValue = defaultValue;
 			option.getValue = () -> CustomStates.getOption(key, mod) ?? defaultValue;
-			option.setValue = (value:Dynamic) -> {
-				CustomStates.setOption(key, value, mod);
-				return value;
-			};
+			option.setValue = (value:Dynamic) -> CustomStates.setOption(key, value, mod);
 			if(min != null) option.minValue = min;
 			if(max != null) option.maxValue = max;
 			if(step != null) option.changeValue = step;
