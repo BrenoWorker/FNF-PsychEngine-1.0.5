@@ -138,6 +138,7 @@ class MusicBeatState extends FlxState
 			resetState();
 			return;
 		}
+		nextState = scripting.CustomStates.resolve(nextState);
 
 		if(FlxTransitionableState.skipNextTransIn) FlxG.switchState(nextState);
 		else startTransition(nextState);
