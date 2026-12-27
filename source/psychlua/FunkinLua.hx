@@ -291,6 +291,7 @@ class FunkinLua {
 			return MusicBeatState.getVariables().get(varName);
 		});
 
+		Lua_helper.add_callback(lua, "getModOption", function(key:String) return scripting.CustomStates.getOption(key));
 		Lua_helper.add_callback(lua, "addLuaScript", function(luaFile:String, ?ignoreAlreadyRunning:Bool = false) {
 			var luaPath:String = findScript(luaFile);
 			if(luaPath != null)
