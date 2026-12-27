@@ -8,6 +8,9 @@ import states.TitleState;
 
 // Add a variable here and it will get automatically saved
 @:structInit class SaveVariables {
+	public var touchControls:Bool = true;
+	public var touchAlpha:Float = 0.5;
+	public var fillScreen:Bool = false;
 	public var downScroll:Bool = false;
 	public var middleScroll:Bool = false;
 	public var opponentStrums:Bool = true;
