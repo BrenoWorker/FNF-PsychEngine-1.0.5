@@ -76,6 +76,15 @@ class TitleState extends MusicBeatState
 			Language.reloadPhrases();
 		}
 
+		if(scripting.CustomStates.find('TitleState') != null)
+		{
+			initialized = true;
+			FlxTransitionableState.skipNextTransIn = true;
+			FlxTransitionableState.skipNextTransOut = true;
+			MusicBeatState.switchState(new TitleState());
+			return;
+		}
+
 		curWacky = FlxG.random.getObject(getIntroTextShit());
 
 		if(!initialized)
