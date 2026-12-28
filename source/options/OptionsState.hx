@@ -36,6 +36,10 @@ class OptionsState extends MusicBeatState
 				MusicBeatState.switchState(new options.NoteOffsetState());
 			case 'Language':
 				openSubState(new options.LanguageSubState());
+			#if mobile
+			case 'Mobile Options':
+				openSubState(new options.MobileOptionsSubState());
+			#end
 			default:
 				scripting.CustomStates.openOptions(label);
 		}
@@ -61,6 +65,7 @@ class OptionsState extends MusicBeatState
 		grpOptions = new FlxTypedGroup<Alphabet>();
 		add(grpOptions);
 
+		#if mobile options.push('Mobile Options'); #end
 		for (path in scripting.CustomStates.categories())
 			options.push(scripting.CustomStates.fileName(path));
 
