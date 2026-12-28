@@ -3,15 +3,23 @@ name: Android
 on:
   push:
     branches: [ main, experimental ]
-  pull_request:
-    branches: [ main, experimental ]
   workflow_dispatch:
+    inputs:
+      arch:
+        description: CPU architecture
+        type: choice
+        options: [ arm64, armv7, both ]
+        default: arm64
 
 jobs:
   buildAndroid:
-    name: Android phones and tablets (armv7 + arm64)
+    name: Android (${{ inputs.arch || 'arm64' }})
     runs-on: ubuntu-22.04
     timeout-minutes: 180
+    env:
+      ARCH: ${{ inputs.arch || 'arm64' }}
+      HXCPP_COMPILE_CACHE: /home/runner/hxcpp-cache
+      HXCPP_CACHE_MB: 4000
     steps:
       - uses: actions/checkout@v4.1.7
       - uses: krdlab/setup-haxe@master
@@ -26,14 +34,31 @@ jobs:
         with:
           ndk-version: r21e
           link-to-sdk: false
-      - name: Install Haxelib
+          local-cache: true
+      - uses: actions/cache@v4
+        id: haxelib
+        with:
+          path: /home/runner/haxelib
+          key: android-haxelib-4.3.4-${{ hashFiles('setup/unix.sh') }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/.gradle/caches
+            /home/runner/.gradle/wrapper
+          key: android-gradle-${{ hashFiles('Project.xml') }}
+          restore-keys: android-gradle-
+      - uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/hxcpp-cache
+          key: android-hxcpp-${{ env.ARCH }}-${{ github.run_id }}
+          restore-keys: android-hxcpp-${{ env.ARCH }}-
+      - name: Setup Haxelib
+        run: haxelib setup /home/runner/haxelib
+      - name: Install libraries
+        if: steps.haxelib.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libvlc-dev libvlccore-dev
-          haxelib setup ~/haxelib
           haxelib install hxcpp --quiet
           sh ./setup/unix.sh
-          haxelib list
       - name: Configure Android
         run: |
           haxelib run lime config ANDROID_SDK "$ANDROID_HOME"
@@ -51,17 +76,29 @@ jobs:
             echo "::warning::ANDROID_DEBUG_KEYSTORE is not set. Each build gets a new key, so uninstall the old APK before installing."
           fi
       - name: Compile
-        run: haxelib run lime build Project.xml android -D officialBuild
+        run: |
+          case "$ARCH" in
+            arm64) FLAG="-D ARM64_ONLY" ;;
+            armv7) FLAG="-D ARMV7_ONLY" ;;
+            *) FLAG="" ;;
+          esac
+          haxelib run lime build Project.xml android -D officialBuild $FLAG
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: /home/runner/hxcpp-cache
+          key: android-hxcpp-${{ env.ARCH }}-${{ github.run_id }}
       - name: Collect APK
         run: |
           APK=$(find export/release/android/bin/app/build/outputs/apk -name "*.apk" | head -n 1)
           test -n "$APK"
-          unzip -l "$APK" | grep "lib/armeabi-v7a/"
-          unzip -l "$APK" | grep "lib/arm64-v8a/"
+          if [ "$ARCH" != "arm64" ]; then unzip -l "$APK" | grep "lib/armeabi-v7a/"; fi
+          if [ "$ARCH" != "armv7" ]; then unzip -l "$APK" | grep "lib/arm64-v8a/"; fi
           mkdir -p out
-          cp "$APK" out/PsychEngine-Android.apk
+          cp "$APK" out/PsychEngine-Android-$ARCH.apk
       - uses: actions/upload-artifact@v4.3.4
         with:
-          name: androidBuild
-          path: out/PsychEngine-Android.apk
+          name: androidBuild-${{ env.ARCH }}
+          path: out/*.apk
+          compression-level: 0
           if-no-files-found: error
