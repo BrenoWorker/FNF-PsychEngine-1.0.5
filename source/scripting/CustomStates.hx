@@ -178,6 +178,7 @@ class CustomStates
 			'Gameplay' => () -> new options.GameplaySettingsSubState(),
 			'Language' => () -> new options.LanguageSubState()
 		];
+		#if mobile subs.set('Mobile', () -> new options.MobileOptionsSubState()); #end
 		if(subs.exists(name)) FlxG.state.openSubState(subs.get(name)());
 		else
 			for(path in categories())
