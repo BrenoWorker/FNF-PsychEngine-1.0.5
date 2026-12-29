@@ -1,0 +1,310 @@
+package backend;
+
+#if MODS_ALLOWED
+import haxe.Json;
+import sys.FileSystem;
+import sys.io.File;
+
+class ModImporter
+{
+	static var done:Bool = false;
+	static final stages:Map<String, String> = ['mainStage' => 'stage', 'spookyMansion' => 'spooky', 'phillyTrain' => 'philly', 'limoRide' => 'limo',
+		'mallXmas' => 'mall', 'mallEvil' => 'mallEvil', 'school' => 'school', 'schoolEvil' => 'schoolEvil', 'tankmanBattlefield' => 'tank',
+		'stage' => 'stage', 'spooky' => 'spooky', 'philly' => 'philly', 'limo' => 'limo', 'mall' => 'mall', 'tank' => 'tank'];
+
+	public static function run()
+	{
+		if(done) return;
+		done = true;
+		for(folder in Mods.getModDirectories())
+		{
+			var root = Paths.mods(folder) + '/';
+			if(FileSystem.exists(root + '.psych_imported')) continue;
+			var vslice = FileSystem.exists(root + '_polymod_meta.json');
+			var codename = isCodename(root);
+			if(!vslice && !codename) continue;
+			var errors:Array<String> = [];
+			if(vslice) importVSlice(root, errors);
+			else importCodename(root, errors);
+			if(!FileSystem.exists(root + 'pack.json')) write(root + 'pack.json', {name: folder, description: vslice ? 'Imported V-Slice mod' : 'Imported Codename Engine mod'});
+			File.saveContent(root + '.psych_imported', errors.join('\n'));
+			for(error in errors) trace(error);
+		}
+	}
+
+	static function list(path:String):Array<String>
+		return FileSystem.exists(path) && FileSystem.isDirectory(path) ? FileSystem.readDirectory(path) : [];
+
+	static function isCodename(root:String):Bool
+	{
+		for(song in list(root + 'songs'))
+			if(FileSystem.exists(root + 'songs/$song/charts')) return true;
+		return false;
+	}
+
+	static function read(path:String):Dynamic
+		return Json.parse(File.getContent(path));
+
+	static function folderFor(path:String)
+	{
+		var folder = path.substr(0, path.lastIndexOf('/'));
+		if(!FileSystem.exists(folder)) FileSystem.createDirectory(folder);
+	}
+
+	static function write(path:String, data:Dynamic)
+	{
+		if(FileSystem.exists(path)) return;
+		folderFor(path);
+		File.saveContent(path, Json.stringify(data, '\t'));
+	}
+
+	static function copy(from:String, to:String)
+	{
+		if(!FileSystem.exists(from)) return;
+		if(FileSystem.isDirectory(from))
+		{
+			for(file in FileSystem.readDirectory(from)) copy('$from/$file', '$to/$file');
+		}
+		else if(!FileSystem.exists(to))
+		{
+			folderFor(to);
+			File.copy(from, to);
+		}
+	}
+
+	static function guard(label:String, errors:Array<String>, task:Void->Void)
+	{
+		try task() catch(e:Dynamic) errors.push('$label: $e');
+	}
+
+	static function songPath(name:String):String
+		return Paths.formatToSongPath(name);
+
+	static function saveChart(root:String, id:String, difficulty:String, notes:Array<Array<Dynamic>>, changes:Array<{t:Float, bpm:Float}>, focus:Array<{t:Float, player:Bool}>, info:Dynamic)
+	{
+		changes.sort((a, b) -> Reflect.compare(a.t, b.t));
+		focus.sort((a, b) -> Reflect.compare(a.t, b.t));
+		notes.sort((a, b) -> Reflect.compare((a[0]:Float), (b[0]:Float)));
+		var end:Float = 0;
+		for(note in notes) end = Math.max(end, (note[0]:Float) + (note[2]:Float));
+		var sections:Array<Dynamic> = [];
+		var time:Float = 0;
+		var bpm:Float = changes.length > 0 ? changes[0].bpm : 100;
+		var first = bpm;
+		var index = 0;
+		var mustHit = false;
+		while(time <= end)
+		{
+			var previous = bpm;
+			for(change in changes) if(change.t <= time + 10) bpm = change.bpm;
+			var next = time + 240000 / bpm;
+			for(event in focus) if(event.t < time + (next - time) / 2) mustHit = event.player;
+			var inside:Array<Dynamic> = [];
+			while(index < notes.length && (notes[index][0]:Float) < next - 1) inside.push(notes[index++]);
+			sections.push({sectionNotes: inside, sectionBeats: 4, mustHitSection: mustHit, changeBPM: bpm != previous, bpm: bpm, gfSection: false, altAnim: false});
+			time = next;
+		}
+		var suffix = difficulty.toLowerCase() == 'normal' ? '' : '-' + difficulty.toLowerCase();
+		write(root + 'data/$id/$id$suffix.json', {format: 'psych_v1', song: id, notes: sections, events: [], bpm: first, speed: info.speed, needsVoices: info.voices,
+			player1: info.player, player2: info.opponent, gfVersion: info.girlfriend, stage: stages.get(info.stage) ?? 'stage', offset: 0});
+	}
+
+	static function week(root:String, file:String, name:String, songs:Array<String>, icons:Map<String, String>, difficulties:Array<String>)
+	{
+		if(songs.length == 0) return;
+		write(root + 'weeks/$file.json', {songs: [for(song in songs) ([song, icons.get(song) ?? 'face', [146, 113, 253]]:Array<Dynamic>)], weekCharacters: ['dad', 'bf', 'gf'],
+			weekBackground: 'stage', weekName: name, storyName: name, weekBefore: '', difficulties: difficulties.join(', '), startUnlocked: true,
+			hiddenUntilUnlocked: false, hideStoryMode: false, hideFreeplay: false, freeplayColor: [146, 113, 253]});
+	}
+
+	static function importVSlice(root:String, errors:Array<String>)
+	{
+		guard('images', errors, () -> copy(root + 'shared/images', root + 'images'));
+		var icons:Map<String, String> = [];
+		var difficulties:Array<String> = [];
+		var imported:Array<String> = [];
+		for(id in list(root + 'data/songs'))
+			guard(id, errors, () -> {
+				var base = root + 'data/songs/$id/$id';
+				var meta:Dynamic = read('$base-metadata.json');
+				var chart:Dynamic = read('$base-chart.json');
+				var who:Dynamic = meta.playData.characters;
+				var song = songPath(id);
+				var focus:Array<{t:Float, player:Bool}> = [];
+				var events:Array<Dynamic> = chart.events ?? [];
+				for(event in events)
+					if(event.e == 'FocusCamera')
+					{
+						var target:Dynamic = event.v;
+						var char:Dynamic = Std.isOfType(target, Int) || Std.isOfType(target, String) ? target : target.char;
+						focus.push({t: event.t, player: Std.string(char) == '0'});
+					}
+				var changes:Array<{t:Float, bpm:Float}> = [for(change in (meta.timeChanges:Array<Dynamic>)) {t: (change.t:Float), bpm: (change.bpm:Float)}];
+				for(difficulty in (meta.playData.difficulties:Array<String>))
+				{
+					var source:Array<Dynamic> = Reflect.field(chart.notes, difficulty);
+					if(source == null) continue;
+					var notes:Array<Array<Dynamic>> = [for(note in source) [note.t, note.d, note.l ?? 0, note.k ?? '']];
+					saveChart(root, song, difficulty, notes, changes, focus, {speed: Reflect.field(chart.scrollSpeed, difficulty) ?? Reflect.field(chart.scrollSpeed, 'default') ?? 1,
+						voices: FileSystem.exists(root + 'songs/$id/Voices-${who.player}.ogg'), player: who.player, opponent: who.opponent, girlfriend: who.girlfriend, stage: meta.playData.stage});
+					var label = difficulty.charAt(0).toUpperCase() + difficulty.substr(1);
+					if(!difficulties.contains(label)) difficulties.push(label);
+				}
+				copy(root + 'songs/$id/Inst.ogg', root + 'songs/$song/Inst.ogg');
+				copy(root + 'songs/$id/Voices-${who.player}.ogg', root + 'songs/$song/Voices-Player.ogg');
+				copy(root + 'songs/$id/Voices-${who.opponent}.ogg', root + 'songs/$song/Voices-Opponent.ogg');
+				icons.set(song, who.opponent);
+				imported.push(song);
+			});
+		for(file in list(root + 'data/characters'))
+			if(file.endsWith('.json'))
+				guard(file, errors, () -> {
+					var char:Dynamic = read(root + 'data/characters/$file');
+					var images:Array<String> = [clean(char.assetPath)];
+					var animations:Array<Dynamic> = [];
+					for(anim in (char.animations:Array<Dynamic>))
+					{
+						if(anim.assetPath != null && !images.contains(clean(anim.assetPath))) images.push(clean(anim.assetPath));
+						animations.push({anim: anim.name, name: anim.prefix, fps: anim.frameRate ?? 24, loop: anim.looped ?? false, indices: anim.frameIndices ?? [], offsets: anim.offsets ?? [0, 0]});
+					}
+					character(root, file, images.join(','), animations, {scale: char.scale ?? 1, sing: char.singTime ?? 4, icon: char.healthIcon != null ? char.healthIcon.id : file.substr(0, file.length - 5),
+						position: char.offsets ?? [0, 0], camera: char.cameraOffsets ?? [0, 0], flip: char.flipX ?? false, pixel: char.isPixel ?? false, color: [161, 161, 161]});
+				});
+		var used:Array<String> = [];
+		for(file in list(root + 'data/levels'))
+			if(file.endsWith('.json'))
+				guard(file, errors, () -> {
+					var level:Dynamic = read(root + 'data/levels/$file');
+					var songs = [for(song in (level.songs:Array<String>)) if(imported.contains(songPath(song))) songPath(song)];
+					used = used.concat(songs);
+					week(root, file.substr(0, file.length - 5), level.name ?? file, songs, icons, difficulties);
+				});
+		week(root, 'imported-' + songPath(root.split('/')[root.split('/').length - 2]), 'Imported Songs', imported.filter(song -> !used.contains(song)), icons, difficulties);
+	}
+
+	static function clean(path:String):String
+		return path.substr(path.indexOf(':') + 1);
+
+	static function character(root:String, file:String, image:String, animations:Array<Dynamic>, info:Dynamic)
+	{
+		var name = file.substr(0, file.lastIndexOf('.'));
+		write(root + 'characters/$name.json', {animations: animations, image: image, scale: info.scale, sing_duration: info.sing, healthicon: info.icon, position: info.position,
+			camera_position: info.camera, flip_x: info.flip, no_antialiasing: info.pixel, healthbar_colors: info.color, vocals_file: null});
+	}
+
+	static function element(path:String):Xml
+	{
+		var xml = Xml.parse(File.getContent(path));
+		for(child in xml.elements()) return child;
+		return null;
+	}
+
+	static function number(node:Xml, name:String, fallback:Float):Float
+	{
+		var value = Std.parseFloat(node.get(name) ?? '');
+		return Math.isNaN(value) ? fallback : value;
+	}
+
+	static function indices(text:String):Array<Int>
+	{
+		var result:Array<Int> = [];
+		if(text == null || text.length == 0) return result;
+		for(part in text.split(','))
+		{
+			var range = part.split('..');
+			var from = Std.parseInt(range[0]);
+			var to = range.length > 1 ? Std.parseInt(range[1]) : from;
+			if(from == null || to == null) continue;
+			var step = to < from ? -1 : 1;
+			while(from != to + step)
+			{
+				result.push(from);
+				from += step;
+			}
+		}
+		return result;
+	}
+
+	static function importCodename(root:String, errors:Array<String>)
+	{
+		var icons:Map<String, String> = [];
+		var difficulties:Array<String> = [];
+		var imported:Array<String> = [];
+		for(folder in list(root + 'songs'))
+		{
+			if(!FileSystem.exists(root + 'songs/$folder/charts')) continue;
+			guard(folder, errors, () -> {
+				var source = root + 'songs/$folder';
+				var song = songPath(folder);
+				var shared:Dynamic = FileSystem.exists('$source/meta.json') ? read('$source/meta.json') : {bpm: 100};
+				for(file in list('$source/charts'))
+				{
+					if(!file.endsWith('.json')) continue;
+					var chart:Dynamic = read('$source/charts/$file');
+					var meta:Dynamic = chart.meta ?? shared;
+					var types:Array<Dynamic> = chart.noteTypes ?? [];
+					var notes:Array<Array<Dynamic>> = [];
+					var names:Array<String> = ['dad', 'bf', 'gf'];
+					for(line in (chart.strumLines:Array<Dynamic>))
+					{
+						var kind:Int = line.type;
+						if(line.characters != null && line.characters.length > 0 && kind >= 0 && kind < 3) names[kind] = line.characters[0];
+						if(kind > 1) continue;
+						for(note in (line.notes:Array<Dynamic>))
+						{
+							var type:Int = note.type ?? 0;
+							notes.push([note.time, (note.id % 4) + (kind == 1 ? 0 : 4), note.sLen ?? 0, type > 0 && type <= types.length ? types[type - 1] : '']);
+						}
+					}
+					var focus:Array<{t:Float, player:Bool}> = [];
+					var changes:Array<{t:Float, bpm:Float}> = [{t: 0, bpm: meta.bpm ?? 100}];
+					var events:Array<Dynamic> = chart.events ?? [];
+					for(event in events)
+					{
+						if(event.name == 'Camera Movement')
+						{
+							var line:Dynamic = (chart.strumLines:Array<Dynamic>)[event.params[0]];
+							if(line != null) focus.push({t: event.time, player: line.type == 1});
+						}
+						else if(event.name == 'BPM Change') changes.push({t: event.time, bpm: event.params[0]});
+					}
+					var difficulty = file.substr(0, file.length - 5);
+					saveChart(root, song, difficulty, notes, changes, focus, {speed: chart.scrollSpeed ?? 1, voices: list('$source/song').filter(name -> name.startsWith('Voices')).length > 0,
+						player: names[1], opponent: names[0], girlfriend: names[2], stage: chart.stage ?? 'stage'});
+					var label = difficulty.charAt(0).toUpperCase() + difficulty.substr(1);
+					if(!difficulties.contains(label)) difficulties.push(label);
+					icons.set(song, names[0]);
+					copy('$source/song/Voices-${names[1]}.ogg', root + 'songs/$song/Voices-Player.ogg');
+					copy('$source/song/Voices-${names[0]}.ogg', root + 'songs/$song/Voices-Opponent.ogg');
+				}
+				copy('$source/song/Inst.ogg', root + 'songs/$song/Inst.ogg');
+				copy('$source/song/Voices.ogg', root + 'songs/$song/Voices.ogg');
+				imported.push(song);
+			});
+		}
+		for(file in list(root + 'data/characters'))
+			if(file.endsWith('.xml'))
+				guard(file, errors, () -> {
+					var char = element(root + 'data/characters/$file');
+					var name = file.substr(0, file.length - 4);
+					var animations:Array<Dynamic> = [for(anim in char.elementsNamed('anim')) {anim: anim.get('name'), name: anim.get('anim'), fps: number(anim, 'fps', 24),
+						loop: anim.get('loop') == 'true', indices: indices(anim.get('indices')), offsets: [number(anim, 'x', 0), number(anim, 'y', 0)]}];
+					var color = Std.parseInt('0x' + (char.get('color') ?? '#A1A1A1').replace('#', ''));
+					character(root, file, 'characters/' + (char.get('sprite') ?? name), animations, {scale: number(char, 'scale', 1), sing: number(char, 'holdTime', 4), icon: char.get('icon') ?? name,
+						position: [number(char, 'x', 0), number(char, 'y', 0)], camera: [number(char, 'camx', 0), number(char, 'camy', 0)], flip: char.get('flipX') == 'true',
+						pixel: char.get('antialiasing') == 'false', color: [(color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF]});
+				});
+		var used:Array<String> = [];
+		for(file in list(root + 'data/weeks/weeks'))
+			if(file.endsWith('.xml'))
+				guard(file, errors, () -> {
+					var node = element(root + 'data/weeks/weeks/$file');
+					var songs = [for(entry in node.elementsNamed('song')) songPath(StringTools.trim(entry.firstChild().nodeValue))].filter(song -> imported.contains(song));
+					used = used.concat(songs);
+					var name = file.substr(0, file.length - 4);
+					week(root, name, node.get('name') ?? name, songs, icons, difficulties);
+				});
+		week(root, 'imported-' + songPath(root.split('/')[root.split('/').length - 2]), 'Imported Songs', imported.filter(song -> !used.contains(song)), icons, difficulties);
+	}
+}
+#end
