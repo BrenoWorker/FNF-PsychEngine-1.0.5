@@ -105,7 +105,7 @@ class ModImporter
 		}
 		var suffix = difficulty.toLowerCase() == 'normal' ? '' : '-' + difficulty.toLowerCase();
 		write(root + 'data/$id/$id$suffix.json', {format: 'psych_v1', song: id, notes: sections, events: ClientPrefs.data.importEvents ? events : [], bpm: first, speed: info.speed, needsVoices: info.voices,
-			player1: info.player, player2: info.opponent, gfVersion: info.girlfriend, stage: stages.get(info.stage) ?? 'stage', offset: 0});
+			player1: info.player, player2: info.opponent, gfVersion: info.girlfriend, stage: stages.get(info.stage) ?? (FileSystem.exists(root + 'stages/' + info.stage + '.json') ? info.stage : 'stage'), offset: 0});
 	}
 
 	static function event(time:Float, name:String, first:Dynamic = '', second:Dynamic = ''):Array<Dynamic>
@@ -139,7 +139,9 @@ class ModImporter
 		for(item in source)
 		{
 			var p:Array<Dynamic> = item.params;
-			if(p == null || p.length < 2) continue;
+			if(p == null) p = [];
+			if(item.name == 'Camera Movement' || item.name == 'BPM Change') continue;
+			if(['Play Animation', 'Scroll Speed Change', 'Add Camera Zoom'].contains(item.name) && p.length < 2) continue;
 			switch(item.name)
 			{
 				case 'Play Animation':
@@ -151,6 +153,8 @@ class ModImporter
 				case 'Add Camera Zoom':
 					if(p[1] == 'camHUD') result.push(event(item.time, 'Add Camera Zoom', 0, p[0]));
 					else result.push(event(item.time, 'Add Camera Zoom', p[0], 0));
+				default:
+					result.push(event(item.time, 'CNE:' + item.name, Json.stringify(p)));
 			}
 		}
 		return result;
@@ -273,11 +277,67 @@ class ModImporter
 		return result;
 	}
 
+	static function codenameStage(root:String, file:String)
+	{
+		var node = element(root + 'data/stages/$file');
+		var folder = node.get('folder') ?? '';
+		if(folder.length > 0 && !folder.endsWith('/')) folder += '/';
+		var positions:Map<String, Array<Float>> = ['boyfriend' => [770, 100], 'gf' => [400, 130], 'dad' => [100, 100]];
+		var cameras:Map<String, Array<Float>> = ['boyfriend' => [0, 0], 'gf' => [0, 0], 'dad' => [0, 0]];
+		var objects:Array<Dynamic> = [];
+		var found:Array<String> = [];
+		function parse(parent:Xml, filters:Int)
+			for(item in parent.elements())
+			{
+				var tag = item.nodeName.toLowerCase();
+				var who = switch(tag) {
+					case 'boyfriend' | 'bf' | 'player': 'boyfriend';
+					case 'girlfriend' | 'gf': 'gf';
+					case 'dad' | 'opponent': 'dad';
+					default: null;
+				}
+				if(who != null)
+				{
+					positions.set(who, [number(item, 'x', positions.get(who)[0]), number(item, 'y', positions.get(who)[1])]);
+					cameras.set(who, [number(item, 'camxoffset', 0), number(item, 'camyoffset', 0)]);
+					objects.push({type: who});
+					found.push(who);
+					continue;
+				}
+				if(tag.indexOf('memory') != -1)
+				{
+					parse(item, tag.indexOf('low') != -1 ? 1 : 2);
+					continue;
+				}
+				if(tag != 'sprite' && tag != 'spr' && tag != 'sparrow' && tag != 'solid' && tag != 'box') continue;
+				var solid = tag == 'solid' || tag == 'box';
+				var scroll = number(item, 'scroll', 1);
+				var scale = number(item, 'scale', 1);
+				var image = folder + (item.get('sprite') ?? item.get('name'));
+				var animations:Array<Dynamic> = [for(anim in item.elementsNamed('anim')) {anim: anim.get('name'), name: anim.get('anim'), fps: Std.int(number(anim, 'fps', 24)),
+					loop: anim.get('loop') == 'true' || item.get('type') == 'loop', indices: indices(anim.get('indices')), offsets: [number(anim, 'x', 0), number(anim, 'y', 0)]}];
+				var animated = !solid && (animations.length > 0 || FileSystem.exists(root + 'images/$image.xml'));
+				objects.push({type: solid ? 'square' : animated ? 'animatedSprite' : 'sprite', name: item.get('name') ?? 'object${objects.length}', image: solid ? null : image,
+					x: number(item, 'x', 0), y: number(item, 'y', 0), scroll: [number(item, 'scrollx', scroll), number(item, 'scrolly', scroll)],
+					scale: solid ? [number(item, 'width', 1), number(item, 'height', 1)] : [number(item, 'scalex', scale), number(item, 'scaley', scale)],
+					color: item.get('color') ?? '#FFFFFF', alpha: number(item, 'alpha', 1), angle: number(item, 'angle', 0), flipX: item.get('flipX') == 'true', flipY: item.get('flipY') == 'true',
+					antialiasing: item.get('antialiasing') != 'false', animations: animations, firstAnimation: animations.length > 0 ? animations[0].anim : null, filters: filters});
+			}
+		parse(node, 3);
+		for(who in ['gf', 'dad', 'boyfriend']) if(!found.contains(who)) objects.push({type: who});
+		write(root + 'stages/' + file.substr(0, file.length - 4) + '.json', {directory: '', defaultZoom: number(node, 'zoom', 1.05), stageUI: 'normal',
+			boyfriend: positions.get('boyfriend'), girlfriend: positions.get('gf'), opponent: positions.get('dad'), hide_girlfriend: false,
+			camera_boyfriend: cameras.get('boyfriend'), camera_opponent: cameras.get('dad'), camera_girlfriend: cameras.get('gf'), camera_speed: 1, objects: objects});
+	}
+
 	static function importCodename(root:String, errors:Array<String>)
 	{
 		var icons:Map<String, String> = [];
 		var difficulties:Array<String> = [];
 		var imported:Array<String> = [];
+		for(file in list(root + 'data/stages'))
+			if(file.endsWith('.xml'))
+				guard(file, errors, () -> codenameStage(root, file));
 		for(folder in list(root + 'songs'))
 		{
 			if(!FileSystem.exists(root + 'songs/$folder/charts')) continue;
