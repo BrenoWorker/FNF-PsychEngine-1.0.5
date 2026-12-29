@@ -10,6 +10,11 @@ class MobileOptionsSubState extends BaseOptionsMenu
 	{
 		title = Language.getPhrase('mobile_menu', 'Mobile Options');
 		rpcTitle = 'Mobile Options Menu';
+		addSetting('Note Layout', 'V-Slice places large arrows at the bottom and the opponent in the corner.', 'noteLayout', STRING, ['V-Slice', 'Psych']);
+		addSetting('V-Slice Touch', 'Arrows: touch below each arrow. Hitbox: four screen zones.', 'vsliceTouch', STRING, ['Arrows', 'Hitbox']);
+		range('Arrow Size', 'Size of your arrows in the V-Slice layout.', 'vsliceScale', 0.8, 1.6);
+		range('Arrow Spacing', 'Space between your arrows in the V-Slice layout.', 'vsliceSpacing', 1, 1.8);
+		range('Opponent Size', 'Size of the opponent arrows in the V-Slice layout.', 'vsliceOpponentScale', 0.3, 0.8);
 		addSetting('Hitbox', 'Shows the four note zones during songs.', 'hitboxEnabled', BOOL);
 		addSetting('Hitbox Style', 'Look of the hitbox when no custom image is used.', 'hitboxStyle', STRING, ['Gradient', 'Solid', 'Outline', 'Invisible']);
 		addSetting('Hitbox Image', 'PNG from mods/images/hitbox/. Use name.png or name_left, name_down, name_up, name_right.', 'hitboxImage', STRING, Hitbox.imageNames());
