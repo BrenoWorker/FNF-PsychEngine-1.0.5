@@ -1,0 +1,345 @@
+package scripting;
+
+#if HSCRIPT_ALLOWED
+import psychlua.HScript;
+import psychlua.ModchartSprite;
+import psychlua.LuaUtils;
+import crowplexus.hscript.Expr;
+import crowplexus.hscript.Tools;
+import objects.Note;
+import states.PlayState;
+import haxe.Json;
+
+@:access(crowplexus.iris.Iris)
+class Codename
+{
+	static var statics:Map<String, Dynamic> = [];
+	var shared:Map<String, Dynamic> = [];
+	var scripts:Array<HScript> = [];
+	var loaded:Array<String> = [];
+	var roots:Array<String> = [];
+	var play:PlayState;
+
+	public static function load(play:PlayState):Codename
+	{
+		var runtime = new Codename(play);
+		if(runtime.roots.length == 0) return null;
+		runtime.loadAll();
+		return runtime;
+	}
+
+	function new(play:PlayState)
+	{
+		this.play = play;
+		var mods:Array<String> = [];
+		if(Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0) mods.push(Mods.currentModDirectory);
+		for(mod in Mods.getGlobalMods()) if(!mods.contains(mod)) mods.push(mod);
+		for(mod in mods)
+		{
+			var root = Paths.mods('$mod/');
+			for(song in list(root + 'songs'))
+				if(song.endsWith('.hx') || FileSystem.exists(root + 'songs/$song/charts'))
+				{
+					roots.push(root);
+					break;
+				}
+		}
+	}
+
+	function list(path:String):Array<String>
+	{
+		if(!FileSystem.exists(path) || !FileSystem.isDirectory(path)) return [];
+		var files = FileSystem.readDirectory(path);
+		files.sort(Reflect.compare);
+		return files;
+	}
+
+	function folder(path:String)
+		for(file in list(path))
+			if(file.endsWith('.hx')) add('$path/$file');
+
+	function loadAll()
+	{
+		var song = Paths.formatToSongPath(play.songName);
+		var types:Array<String> = [];
+		for(note in @:privateAccess play.unspawnNotes)
+			if(note.noteType != null && note.noteType.length > 0 && !types.contains(note.noteType)) types.push(note.noteType);
+		for(root in roots)
+		{
+			folder(root + 'songs');
+			for(dir in list(root + 'songs'))
+				if(Paths.formatToSongPath(dir) == song) folder(root + 'songs/$dir/scripts');
+			add(root + 'data/stages/' + PlayState.curStage + '.hx');
+			for(type in types) add(root + 'data/notes/$type.hx');
+			for(event in play.eventNotes)
+				if(event.event.startsWith('CNE:')) add(root + 'data/events/' + event.event.substr(4) + '.hx');
+		}
+		call('create');
+	}
+
+	public function add(path:String)
+	{
+		if(loaded.contains(path) || !FileSystem.exists(path)) return;
+		loaded.push(path);
+		try
+		{
+			var script = new HScript(null, path, null, true);
+			var interp = new CodenameInterp(shared, statics);
+			interp.parentInstance = play;
+			interp.showPosOnLog = false;
+			for(key => value in script.interp.variables) interp.variables.set(key, value);
+			script.interp = interp;
+			var exported:Array<String> = [];
+			script.scriptCode = prepare(script.scriptCode, exported);
+			expose(script);
+			script.execute();
+			for(name in exported) shared.set(name, script.interp.variables.get(name));
+			scripts.push(script);
+		}
+		catch(e:Dynamic)
+			report(path, e);
+	}
+
+	function prepare(code:String, exported:Array<String>):String
+	{
+		code = ~/^[ \t]*import[ \t]+funkin\.[^;\r\n]*;/gm.replace(code, '');
+		code = ~/^([ \t]*)(public|static)[ \t]+(?:(?:public|static)[ \t]+)?var[ \t]+(\w+)([ \t]*:[ \t]*[\w\.<>, ]+?)?[ \t]*(=|;)/gm.map(code, function(reg:EReg)
+		{
+			var name = reg.matched(3);
+			var assigns = reg.matched(5) == '=';
+			var target = reg.matched(2) == 'static' ? statics : shared;
+			var exists = target.exists(name);
+			if(!exists) target.set(name, null);
+			if(!assigns) return reg.matched(1);
+			return reg.matched(1) + (exists && target == statics ? 'var __kept =' : '$name =');
+		});
+		return ~/^([ \t]*)public[ \t]+function[ \t]+(\w+)/gm.map(code, function(reg:EReg)
+		{
+			exported.push(reg.matched(2));
+			return reg.matched(1) + 'function ' + reg.matched(2);
+		});
+	}
+
+	function expose(script:HScript)
+	{
+		script.set('FunkinSprite', CodenameSprite);
+		script.set('FunkinText', flixel.text.FlxText);
+		script.set('CoolUtil', CoolUtil);
+		script.set('stage', {getSprite: (name:String) -> MusicBeatState.getVariables().get(name)});
+		script.set('strumLines', {members: [
+			{members: play.opponentStrums.members, characters: [play.dad], cpu: true},
+			{members: play.playerStrums.members, characters: [play.boyfriend], cpu: false},
+			{members: [], characters: [play.gf], cpu: true}
+		]});
+		script.set('cpuStrums', play.opponentStrums);
+		script.set('importScript', (path:String) -> {
+			if(!path.endsWith('.hx')) path += '.hx';
+			for(root in roots) add(root + path);
+		});
+		script.set('disableScript', () -> {
+			scripts.remove(script);
+		});
+	}
+
+	function report(path:String, error:Dynamic)
+	{
+		var text = '$path: $error';
+		trace(text);
+		play.addTextToDebug(text, FlxColor.RED);
+	}
+
+	public function call(name:String, ?args:Array<Dynamic>)
+	{
+		for(script in scripts.copy())
+		{
+			if(!script.exists(name)) continue;
+			try script.call(name, args) catch(e:Dynamic)
+			{
+				report(script.origin, e);
+				scripts.remove(script);
+			}
+		}
+	}
+
+	function event(data:Dynamic):Dynamic
+	{
+		data.cancelled = false;
+		data.cancel = function(?stop:Bool) data.cancelled = true;
+		data.preventDefault = data.cancel;
+		return data;
+	}
+
+	function cancellable(name:String, data:Dynamic):Bool
+	{
+		call(name, [event(data)]);
+		return data.cancelled != true;
+	}
+
+	function noteData(note:Note, player:Bool):Dynamic
+	{
+		var data:Dynamic = event({note: note, noteType: note.noteType, direction: note.noteData, player: player,
+			character: note.gfNote ? play.gf : player ? play.boyfriend : play.dad, healthGain: note.hitHealth,
+			animSuffix: note.animSuffix, animCancelled: false});
+		data.characters = [data.character];
+		data.preventAnim = function() data.animCancelled = true;
+		data.cancelAnim = data.preventAnim;
+		return data;
+	}
+
+	function hit(note:Note, player:Bool):Bool
+	{
+		var data = noteData(note, player);
+		call('onNoteHit', [data]);
+		if(data.cancelled != true) call(player ? 'onPlayerHit' : 'onDadHit', [data]);
+		if(data.cancelled == true)
+		{
+			note.wasGoodHit = true;
+			if(!note.isSustainNote) play.invalidateNote(note);
+			return false;
+		}
+		if(data.animCancelled == true) note.noAnimation = true;
+		note.animSuffix = data.animSuffix;
+		if(player) note.hitHealth = data.healthGain;
+		return true;
+	}
+
+	public function miss(note:Note):Bool
+		return cancellable('onPlayerMiss', noteData(note, true));
+
+	function createNotes()
+	{
+		for(note in @:privateAccess play.unspawnNotes)
+		{
+			var data:Dynamic = event({note: note, noteType: note.noteType, strumLineID: note.mustPress ? 1 : 0, strumID: note.noteData, noteSprite: note.texture});
+			var previous:String = note.texture;
+			call('onNoteCreation', [data]);
+			if(data.noteSprite != previous) note.texture = data.noteSprite;
+		}
+	}
+
+	public function dispatch(name:String, args:Array<Dynamic>):Dynamic
+	{
+		var allowed = true;
+		switch(name)
+		{
+			case 'onCreatePost':
+				createNotes();
+				call('postCreate');
+			case 'onUpdate': call('update', args);
+			case 'onUpdatePost': call('postUpdate', args);
+			case 'onStepHit': call('stepHit', [@:privateAccess play.curStep]);
+			case 'onBeatHit': call('beatHit', [@:privateAccess play.curBeat]);
+			case 'onSectionHit': call('measureHit', [@:privateAccess play.curSection]);
+			case 'onSongStart': call('onSongStart');
+			case 'onCountdownTick': allowed = cancellable('onCountdown', {tick: args[0], swagCounter: args[1]});
+			case 'onStartCountdown': allowed = cancellable('onStartCountdown', {});
+			case 'onEndSong': allowed = cancellable('onSongEnd', {});
+			case 'onPause': allowed = cancellable('onGamePause', {});
+			case 'onGameOver': allowed = cancellable('onGameOver', {});
+			case 'onMoveCamera':
+				allowed = cancellable('onCameraMove', {position: play.camFollow, target: args[0]});
+			case 'onEvent':
+				var title:String = args[0];
+				var params:Array<Dynamic> = [args[1], args[2]];
+				if(title.startsWith('CNE:'))
+				{
+					title = title.substr(4);
+					try params = Json.parse(args[1]) catch(e:Dynamic) report(title, e);
+				}
+				call('onEvent', [event({event: {name: title, params: params, time: args[3]}})]);
+			case 'goodNoteHitPre': allowed = hit(args[0], true);
+			case 'opponentNoteHitPre': allowed = hit(args[0], false);
+		}
+		return allowed ? null : LuaUtils.Function_Stop;
+	}
+
+	public function destroy()
+	{
+		call('destroy');
+		for(script in scripts) script.destroy();
+		scripts = [];
+	}
+}
+
+class CodenameSprite extends ModchartSprite
+{
+	public function loadSprite(path:String)
+	{
+		if(Paths.fileExists('images/$path.xml', TEXT)) frames = Paths.getSparrowAtlas(path);
+		else loadGraphic(Paths.image(path));
+		return this;
+	}
+
+	public function addAnim(name:String, prefix:String, ?fps:Float = 24, ?loop:Bool = false)
+		animation.addByPrefix(name, prefix, fps, loop);
+}
+
+class CodenameInterp extends CustomInterp
+{
+	static final aliases:Map<String, String> = ['misses' => 'songMisses', 'accuracy' => 'ratingPercent', 'scrollSpeed' => 'songSpeed', 'cpuStrums' => 'opponentStrums'];
+	var shared:Map<String, Dynamic>;
+	var statics:Map<String, Dynamic>;
+
+	public function new(shared:Map<String, Dynamic>, statics:Map<String, Dynamic>)
+	{
+		super();
+		this.shared = shared;
+		this.statics = statics;
+	}
+
+	function read(id:String):Dynamic
+	{
+		if(id == 'inst') return FlxG.sound.music;
+		return Reflect.getProperty(parentInstance, aliases.get(id));
+	}
+
+	override function resolve(id:String):Dynamic
+	{
+		if(locals.exists(id) || variables.exists(id) || imports.exists(id)) return super.resolve(id);
+		if(shared.exists(id)) return shared.get(id);
+		if(statics.exists(id)) return statics.get(id);
+		if(id == 'inst' || aliases.exists(id)) return read(id);
+		var stored = MusicBeatState.getVariables();
+		if(stored.exists(id)) return stored.get(id);
+		return super.resolve(id);
+	}
+
+	function external(e:Expr):String
+	{
+		return switch(Tools.expr(e))
+		{
+			case EIdent(id) if(!locals.exists(id) && (shared.exists(id) || statics.exists(id) || aliases.exists(id) || (!variables.exists(id) && _instanceFields.contains(id)))): id;
+			default: null;
+		}
+	}
+
+	function write(id:String, value:Dynamic):Dynamic
+	{
+		if(shared.exists(id)) shared.set(id, value);
+		else if(statics.exists(id)) statics.set(id, value);
+		else Reflect.setProperty(parentInstance, aliases.exists(id) ? aliases.get(id) : id, value);
+		return value;
+	}
+
+	override function assign(e1:Expr, e2:Expr):Dynamic
+	{
+		var id = external(e1);
+		return id == null ? super.assign(e1, e2) : write(id, expr(e2));
+	}
+
+	override function evalAssignOp(op, fop, e1, e2):Dynamic
+	{
+		var id = external(e1);
+		return id == null ? super.evalAssignOp(op, fop, e1, e2) : write(id, fop(expr(e1), expr(e2)));
+	}
+
+	override function increment(e:Expr, prefix:Bool, delta:Int):Dynamic
+	{
+		var id = external(e);
+		if(id == null) return super.increment(e, prefix, delta);
+		var old:Dynamic = resolve(id);
+		var value:Dynamic = write(id, old + delta);
+		return prefix ? value : old;
+	}
+}
+#end
