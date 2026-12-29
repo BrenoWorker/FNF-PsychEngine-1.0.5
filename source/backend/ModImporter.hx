@@ -7,22 +7,21 @@ import sys.io.File;
 
 class ModImporter
 {
-	static var done:Bool = false;
+	static var force:Bool = false;
 	static final stages:Map<String, String> = ['mainStage' => 'stage', 'spookyMansion' => 'spooky', 'phillyTrain' => 'philly', 'limoRide' => 'limo',
 		'mallXmas' => 'mall', 'mallEvil' => 'mallEvil', 'school' => 'school', 'schoolEvil' => 'schoolEvil', 'tankmanBattlefield' => 'tank',
 		'stage' => 'stage', 'spooky' => 'spooky', 'philly' => 'philly', 'limo' => 'limo', 'mall' => 'mall', 'tank' => 'tank'];
 
-	public static function run()
+	public static function run(again:Bool = false)
 	{
-		if(done) return;
-		done = true;
+		force = again;
 		for(folder in Mods.getModDirectories())
 		{
 			var root = Paths.mods(folder) + '/';
-			if(FileSystem.exists(root + '.psych_imported')) continue;
+			if(!force && FileSystem.exists(root + '.psych_imported')) continue;
 			var vslice = FileSystem.exists(root + '_polymod_meta.json');
 			var codename = isCodename(root);
-			if(!vslice && !codename) continue;
+			if(vslice ? !ClientPrefs.data.importVSlice : (!codename || !ClientPrefs.data.importCodename)) continue;
 			var errors:Array<String> = [];
 			if(vslice) importVSlice(root, errors);
 			else importCodename(root, errors);
@@ -53,7 +52,7 @@ class ModImporter
 
 	static function write(path:String, data:Dynamic)
 	{
-		if(FileSystem.exists(path)) return;
+		if(FileSystem.exists(path) && !force) return;
 		folderFor(path);
 		File.saveContent(path, Json.stringify(data, '\t'));
 	}
@@ -80,7 +79,7 @@ class ModImporter
 	static function songPath(name:String):String
 		return Paths.formatToSongPath(name);
 
-	static function saveChart(root:String, id:String, difficulty:String, notes:Array<Array<Dynamic>>, changes:Array<{t:Float, bpm:Float}>, focus:Array<{t:Float, player:Bool}>, info:Dynamic)
+	static function saveChart(root:String, id:String, difficulty:String, notes:Array<Array<Dynamic>>, changes:Array<{t:Float, bpm:Float}>, focus:Array<{t:Float, player:Bool}>, info:Dynamic, events:Array<Dynamic>)
 	{
 		changes.sort((a, b) -> Reflect.compare(a.t, b.t));
 		focus.sort((a, b) -> Reflect.compare(a.t, b.t));
@@ -105,8 +104,56 @@ class ModImporter
 			time = next;
 		}
 		var suffix = difficulty.toLowerCase() == 'normal' ? '' : '-' + difficulty.toLowerCase();
-		write(root + 'data/$id/$id$suffix.json', {format: 'psych_v1', song: id, notes: sections, events: [], bpm: first, speed: info.speed, needsVoices: info.voices,
+		write(root + 'data/$id/$id$suffix.json', {format: 'psych_v1', song: id, notes: sections, events: ClientPrefs.data.importEvents ? events : [], bpm: first, speed: info.speed, needsVoices: info.voices,
 			player1: info.player, player2: info.opponent, gfVersion: info.girlfriend, stage: stages.get(info.stage) ?? 'stage', offset: 0});
+	}
+
+	static function event(time:Float, name:String, first:Dynamic = '', second:Dynamic = ''):Array<Dynamic>
+		return [time, [[name, Std.string(first), Std.string(second)]]];
+
+	static function target(name:String):String
+		return switch(name) {
+			case 'bf' | 'boyfriend': 'bf';
+			case 'gf' | 'girlfriend': 'gf';
+			default: 'dad';
+		}
+
+	static function vsliceEvents(source:Array<Dynamic>, speed:Float, bpm:Float):Array<Dynamic>
+	{
+		var result:Array<Dynamic> = [];
+		for(item in source)
+		{
+			var v:Dynamic = item.v;
+			if(v == null) continue;
+			if(item.e == 'PlayAnimation' && v.anim != null)
+				result.push(event(item.t, 'Play Animation', v.anim, target(v.target)));
+			else if(item.e == 'ScrollSpeed' && v.scroll != null)
+				result.push(event(item.t, 'Change Scroll Speed', v.absolute == true ? v.scroll / speed : v.scroll, (v.duration ?? 4) * 15 / bpm));
+		}
+		return result;
+	}
+
+	static function codenameEvents(source:Array<Dynamic>, lines:Array<Dynamic>, speed:Float, bpm:Float):Array<Dynamic>
+	{
+		var result:Array<Dynamic> = [];
+		for(item in source)
+		{
+			var p:Array<Dynamic> = item.params;
+			if(p == null || p.length < 2) continue;
+			switch(item.name)
+			{
+				case 'Play Animation':
+					var line:Dynamic = lines[p[0]];
+					if(line != null) result.push(event(item.time, 'Play Animation', p[1], line.type == 1 ? 'bf' : line.type == 2 ? 'gf' : 'dad'));
+				case 'Scroll Speed Change':
+					var duration:Float = p[0] == true && p.length > 2 ? p[2] * 15 / bpm : 0;
+					result.push(event(item.time, 'Change Scroll Speed', (p[1]:Float) / speed, duration));
+				case 'Add Camera Zoom':
+					if(p[1] == 'camHUD') result.push(event(item.time, 'Add Camera Zoom', 0, p[0]));
+					else result.push(event(item.time, 'Add Camera Zoom', p[0], 0));
+			}
+		}
+		return result;
 	}
 
 	static function week(root:String, file:String, name:String, songs:Array<String>, icons:Map<String, String>, difficulties:Array<String>)
@@ -145,8 +192,9 @@ class ModImporter
 					var source:Array<Dynamic> = Reflect.field(chart.notes, difficulty);
 					if(source == null) continue;
 					var notes:Array<Array<Dynamic>> = [for(note in source) [note.t, note.d, note.l ?? 0, note.k ?? '']];
-					saveChart(root, song, difficulty, notes, changes, focus, {speed: Reflect.field(chart.scrollSpeed, difficulty) ?? Reflect.field(chart.scrollSpeed, 'default') ?? 1,
-						voices: FileSystem.exists(root + 'songs/$id/Voices-${who.player}.ogg'), player: who.player, opponent: who.opponent, girlfriend: who.girlfriend, stage: meta.playData.stage});
+					var speed:Float = Reflect.field(chart.scrollSpeed, difficulty) ?? Reflect.field(chart.scrollSpeed, 'default') ?? 1;
+					saveChart(root, song, difficulty, notes, changes, focus, {speed: speed,
+						voices: FileSystem.exists(root + 'songs/$id/Voices-${who.player}.ogg'), player: who.player, opponent: who.opponent, girlfriend: who.girlfriend, stage: meta.playData.stage}, vsliceEvents(events, speed, changes[0].bpm));
 					var label = difficulty.charAt(0).toUpperCase() + difficulty.substr(1);
 					if(!difficulties.contains(label)) difficulties.push(label);
 				}
@@ -270,7 +318,7 @@ class ModImporter
 					}
 					var difficulty = file.substr(0, file.length - 5);
 					saveChart(root, song, difficulty, notes, changes, focus, {speed: chart.scrollSpeed ?? 1, voices: list('$source/song').filter(name -> name.startsWith('Voices')).length > 0,
-						player: names[1], opponent: names[0], girlfriend: names[2], stage: chart.stage ?? 'stage'});
+						player: names[1], opponent: names[0], girlfriend: names[2], stage: chart.stage ?? 'stage'}, codenameEvents(events, chart.strumLines, chart.scrollSpeed ?? 1, meta.bpm ?? 100));
 					var label = difficulty.charAt(0).toUpperCase() + difficulty.substr(1);
 					if(!difficulties.contains(label)) difficulties.push(label);
 					icons.set(song, names[0]);
