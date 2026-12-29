@@ -82,6 +82,7 @@ class PlayState extends MusicBeatState
 
 	#if HSCRIPT_ALLOWED
 	public var hscriptArray:Array<HScript> = [];
+	public var codename:scripting.Codename;
 	#end
 
 	public var BF_X:Float = 770;
@@ -442,6 +443,8 @@ class PlayState extends MusicBeatState
 		startCharacterScripts(dad.curCharacter);
 		startCharacterScripts(boyfriend.curCharacter);
 		#end
+
+		#if HSCRIPT_ALLOWED codename = scripting.Codename.load(this); #end
 
 		uiGroup = new FlxSpriteGroup();
 		comboGroup = new FlxSpriteGroup();
@@ -2811,6 +2814,13 @@ class PlayState extends MusicBeatState
 	}
 
 	function noteMiss(daNote:Note):Void {
+		#if HSCRIPT_ALLOWED
+		if(codename != null && !codename.miss(daNote))
+		{
+			invalidateNote(daNote);
+			return;
+		}
+		#end
 
 		notes.forEachAlive(function(note:Note) {
 			if (daNote != note && daNote.mustPress && daNote.noteData == note.noteData && daNote.isSustainNote == note.isSustainNote && Math.abs(daNote.strumTime - note.strumTime) < 1)
@@ -3099,6 +3109,8 @@ class PlayState extends MusicBeatState
 		#end
 
 		#if HSCRIPT_ALLOWED
+		if(codename != null) codename.destroy();
+		codename = null;
 		for (script in hscriptArray)
 			if(script != null)
 			{
@@ -3342,6 +3354,11 @@ class PlayState extends MusicBeatState
 		var returnVal:Dynamic = LuaUtils.Function_Continue;
 
 		#if HSCRIPT_ALLOWED
+		if(codename != null)
+		{
+			var stopped:Dynamic = codename.dispatch(funcToCall, args);
+			if(stopped != null) return stopped;
+		}
 		if(exclusions == null) exclusions = new Array();
 		if(excludeValues == null) excludeValues = new Array();
 		excludeValues.push(LuaUtils.Function_Continue);
