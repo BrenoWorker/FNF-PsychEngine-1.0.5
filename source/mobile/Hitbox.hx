@@ -88,10 +88,38 @@ class Hitbox extends Sprite
 		var show = data.hitboxEnabled && (playing || preview);
 		var pause = playing && data.hitboxPause;
 		var key = ([show, active, pause, stage.stageWidth, stage.stageHeight, data.hitboxStyle, data.hitboxImage, data.hitboxColor,
-			data.hitboxPosition, data.hitboxSize, data.hitboxAlpha, data.hitboxPressAlpha, Mods.currentModDirectory]:Array<Dynamic>).join('|');
+			data.hitboxPosition, data.hitboxSize, data.hitboxAlpha, data.hitboxPressAlpha, Mods.currentModDirectory,
+			data.noteLayout, data.vsliceTouch, arrowKey()]:Array<Dynamic>).join('|');
 		if(key == layout) return;
 		layout = key;
 		build(show, pause);
+	}
+
+	static function arrows():Bool
+		return backend.NoteLayout.vslice() && ClientPrefs.data.vsliceTouch == 'Arrows';
+
+	static function arrowKey():String
+	{
+		var play = PlayState.instance;
+		if(!arrows() || play == null || FlxG.state != play) return '';
+		return [for(strum in play.playerStrums.members) Std.int(strum.x) + ',' + Std.int(strum.y)].join(';');
+	}
+
+	function arrowZones()
+	{
+		var play = PlayState.instance;
+		if(play == null || FlxG.state != play || play.playerStrums.length < 4) return;
+		var strums = play.playerStrums.members;
+		var gap = strums[1].x - strums[0].x;
+		var scaleX = FlxG.scaleMode.scale.x;
+		var scaleY = FlxG.scaleMode.scale.y;
+		for(i => id in lanes)
+		{
+			var strum = strums[i];
+			var left = FlxG.game.x + (strum.x + strum.width / 2 - gap / 2) * scaleX;
+			var top = FlxG.game.y + (strum.y - strum.height * 0.75) * scaleY;
+			zone(id, new Rectangle(left, top, gap * scaleX, stage.stageHeight - top), 0);
+		}
 	}
 
 	function clear()
@@ -120,7 +148,8 @@ class Hitbox extends Sprite
 		var data = ClientPrefs.data;
 		var w:Float = stage.stageWidth;
 		var h:Float = stage.stageHeight;
-		if(show)
+		if(show && arrows()) arrowZones();
+		else if(show)
 		{
 			var height = h * data.hitboxSize;
 			var top = data.hitboxPosition == 'Top';
@@ -212,7 +241,7 @@ class Hitbox extends Sprite
 	function highlight(id:String, down:Bool)
 	{
 		for(zone in zones)
-			if(zone.id == id) zone.view.alpha = id == 'pause' ? (down ? 1 : 0.5) : (down ? ClientPrefs.data.hitboxPressAlpha : ClientPrefs.data.hitboxAlpha);
+			if(zone.id == id && (id == 'pause' || !arrows())) zone.view.alpha = id == 'pause' ? (down ? 1 : 0.5) : (down ? ClientPrefs.data.hitboxPressAlpha : ClientPrefs.data.hitboxAlpha);
 	}
 
 	@:access(states.PlayState)
