@@ -8,6 +8,7 @@ import sys.io.File;
 class ModImporter
 {
 	static var force:Bool = false;
+	static var colors:Map<String, Array<Int>> = [];
 	static final stages:Map<String, String> = ['mainStage' => 'stage', 'spookyMansion' => 'spooky', 'phillyTrain' => 'philly', 'limoRide' => 'limo',
 		'mallXmas' => 'mall', 'mallEvil' => 'mallEvil', 'school' => 'school', 'schoolEvil' => 'schoolEvil', 'tankmanBattlefield' => 'tank',
 		'stage' => 'stage', 'spooky' => 'spooky', 'philly' => 'philly', 'limo' => 'limo', 'mall' => 'mall', 'tank' => 'tank'];
@@ -20,9 +21,9 @@ class ModImporter
 			var root = Paths.mods(folder) + '/';
 			var vslice = FileSystem.exists(root + '_polymod_meta.json');
 			var codename = isCodename(root);
-			var marker = root + (codename && !vslice ? '.psych_imported_v2' : '.psych_imported');
+			var marker = root + (codename && !vslice ? '.psych_imported_v3' : '.psych_imported');
 			if(!again && FileSystem.exists(marker)) continue;
-			force = again || (codename && !vslice && FileSystem.exists(root + '.psych_imported'));
+			force = again || (codename && !vslice && (FileSystem.exists(root + '.psych_imported') || FileSystem.exists(root + '.psych_imported_v2')));
 			if(vslice ? !ClientPrefs.data.importVSlice : (!codename || !ClientPrefs.data.importCodename)) continue;
 			var errors:Array<String> = [];
 			if(vslice) importVSlice(root, errors);
@@ -197,7 +198,7 @@ class ModImporter
 	static function week(root:String, file:String, name:String, songs:Array<String>, icons:Map<String, String>, difficulties:Array<String>)
 	{
 		if(songs.length == 0) return;
-		write(root + 'weeks/$file.json', {songs: [for(song in songs) ([song, icons.get(song) ?? 'face', [146, 113, 253]]:Array<Dynamic>)], weekCharacters: ['dad', 'bf', 'gf'],
+		write(root + 'weeks/$file.json', {songs: [for(song in songs) ([song, icons.get(song) ?? 'face', colors.get(song) ?? [146, 113, 253]]:Array<Dynamic>)], weekCharacters: ['dad', 'bf', 'gf'],
 			weekBackground: 'stage', weekName: name, storyName: name, weekBefore: '', difficulties: difficulties.join(', '), startUnlocked: true,
 			hiddenUntilUnlocked: false, hideStoryMode: false, hideFreeplay: false, freeplayColor: [146, 113, 253]});
 	}
@@ -205,6 +206,7 @@ class ModImporter
 	static function importVSlice(root:String, errors:Array<String>)
 	{
 		guard('images', errors, () -> copy(root + 'shared/images', root + 'images'));
+		colors = [];
 		var icons:Map<String, String> = [];
 		var difficulties:Array<String> = [];
 		var imported:Array<String> = [];
@@ -364,8 +366,16 @@ class ModImporter
 			camera_boyfriend: cameras.get('boyfriend'), camera_opponent: cameras.get('dad'), camera_girlfriend: cameras.get('gf'), camera_speed: 1, objects: objects});
 	}
 
+	static function iconOf(root:String, name:String):String
+	{
+		var path = root + 'data/characters/$name.xml';
+		if(!FileSystem.exists(path)) return name;
+		try return element(path).get('icon') ?? name catch(e:Dynamic) return name;
+	}
+
 	static function importCodename(root:String, errors:Array<String>)
 	{
+		colors = [];
 		var icons:Map<String, String> = [];
 		var difficulties:Array<String> = [];
 		var imported:Array<String> = [];
@@ -423,7 +433,13 @@ class ModImporter
 						player: names[1], opponent: names[0], girlfriend: names[2], stage: chart.stage ?? 'stage'}, codenameEvents(events, chart.strumLines, chart.scrollSpeed ?? 1, meta.bpm ?? 100));
 					var label = difficulty.charAt(0).toUpperCase() + difficulty.substr(1);
 					if(!difficulties.contains(label)) difficulties.push(label);
-					icons.set(song, names[0]);
+					icons.set(song, meta.icon ?? shared.icon ?? iconOf(root, names[0]));
+					var tint:Dynamic = meta.color ?? shared.color;
+					if(tint != null)
+					{
+						var value:Null<Int> = Std.isOfType(tint, String) ? Std.parseInt('0x' + StringTools.replace(tint, '#', '')) : Std.int(tint);
+						if(value != null) colors.set(song, [(value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF]);
+					}
 					for(side in [{kind: 1, label: 'Player'}, {kind: 0, label: 'Opponent'}])
 					{
 						var suffix = suffixes[side.kind].length > 0 ? suffixes[side.kind] : '-' + names[side.kind];
