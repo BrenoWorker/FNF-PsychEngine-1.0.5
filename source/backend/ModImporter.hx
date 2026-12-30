@@ -18,15 +18,17 @@ class ModImporter
 		for(folder in Mods.getModDirectories())
 		{
 			var root = Paths.mods(folder) + '/';
-			if(!force && FileSystem.exists(root + '.psych_imported')) continue;
 			var vslice = FileSystem.exists(root + '_polymod_meta.json');
 			var codename = isCodename(root);
+			var marker = root + (codename && !vslice ? '.psych_imported_v2' : '.psych_imported');
+			if(!again && FileSystem.exists(marker)) continue;
+			force = again || (codename && !vslice && FileSystem.exists(root + '.psych_imported'));
 			if(vslice ? !ClientPrefs.data.importVSlice : (!codename || !ClientPrefs.data.importCodename)) continue;
 			var errors:Array<String> = [];
 			if(vslice) importVSlice(root, errors);
 			else importCodename(root, errors);
 			if(!FileSystem.exists(root + 'pack.json')) write(root + 'pack.json', {name: folder, description: vslice ? 'Imported V-Slice mod' : 'Imported Codename Engine mod'});
-			File.saveContent(root + '.psych_imported', errors.join('\n'));
+			File.saveContent(marker, errors.join('\n'));
 			for(error in errors) trace(error);
 		}
 	}
@@ -105,7 +107,39 @@ class ModImporter
 		}
 		var suffix = difficulty.toLowerCase() == 'normal' ? '' : '-' + difficulty.toLowerCase();
 		write(root + 'data/$id/$id$suffix.json', {format: 'psych_v1', song: id, notes: sections, events: ClientPrefs.data.importEvents ? events : [], bpm: first, speed: info.speed, needsVoices: info.voices,
-			player1: info.player, player2: info.opponent, gfVersion: info.girlfriend, stage: stages.get(info.stage) ?? (FileSystem.exists(root + 'stages/' + info.stage + '.json') ? info.stage : 'stage'), offset: 0});
+			player1: info.player, player2: info.opponent, gfVersion: info.girlfriend, stage: stageName(root, info.stage), offset: 0});
+	}
+
+	static final hardcoded:Array<String> = ['stage', 'spooky', 'philly', 'limo', 'mall', 'mallEvil', 'school', 'schoolEvil', 'tank', 'phillyStreets', 'phillyBlazin'];
+
+	static function stageName(root:String, name:String):String
+	{
+		if(FileSystem.exists(root + 'data/stages/$name.xml'))
+			return hardcoded.contains(name) ? 'cne-$name' : name;
+		if(FileSystem.exists(root + 'data/stages/$name.hx') || FileSystem.exists(root + 'stages/$name.json'))
+			return name;
+		return stages.get(name) ?? 'stage';
+	}
+
+	static function files(path:String, extension:String, prefix:String = ''):Array<String>
+	{
+		var result:Array<String> = [];
+		for(file in list(path + prefix))
+		{
+			if(FileSystem.isDirectory(path + prefix + file)) result = result.concat(files(path, extension, '$prefix$file/'));
+			else if(file.endsWith(extension)) result.push(prefix + file);
+		}
+		return result;
+	}
+
+	static function atlas(root:String, sprite:String):String
+	{
+		var key = 'characters/$sprite';
+		var folder = root + 'images/$key';
+		if(!FileSystem.exists(folder) || !FileSystem.isDirectory(folder) || FileSystem.exists('$folder/Animation.json')) return key;
+		var sheets = [for(file in list(folder)) if(file.endsWith('.png') && FileSystem.exists('$folder/' + file.substr(0, file.length - 4) + '.xml')) '$key/' + file.substr(0, file.length - 4)];
+		sheets.sort(Reflect.compare);
+		return sheets.length > 0 ? sheets.join(',') : key;
 	}
 
 	static function event(time:Float, name:String, first:Dynamic = '', second:Dynamic = ''):Array<Dynamic>
@@ -325,7 +359,7 @@ class ModImporter
 			}
 		parse(node, 3);
 		for(who in ['gf', 'dad', 'boyfriend']) if(!found.contains(who)) objects.push({type: who});
-		write(root + 'stages/' + file.substr(0, file.length - 4) + '.json', {directory: '', defaultZoom: number(node, 'zoom', 1.05), stageUI: 'normal',
+		write(root + 'stages/' + stageName(root, file.substr(0, file.length - 4)) + '.json', {directory: '', defaultZoom: number(node, 'zoom', 1.05), stageUI: 'normal',
 			boyfriend: positions.get('boyfriend'), girlfriend: positions.get('gf'), opponent: positions.get('dad'), hide_girlfriend: false,
 			camera_boyfriend: cameras.get('boyfriend'), camera_opponent: cameras.get('dad'), camera_girlfriend: cameras.get('gf'), camera_speed: 1, objects: objects});
 	}
@@ -353,10 +387,12 @@ class ModImporter
 					var types:Array<Dynamic> = chart.noteTypes ?? [];
 					var notes:Array<Array<Dynamic>> = [];
 					var names:Array<String> = ['dad', 'bf', 'gf'];
+					var suffixes:Array<String> = ['', '', ''];
 					for(line in (chart.strumLines:Array<Dynamic>))
 					{
 						var kind:Int = line.type;
 						if(line.characters != null && line.characters.length > 0 && kind >= 0 && kind < 3) names[kind] = line.characters[0];
+						if(line.vocalsSuffix != null && kind >= 0 && kind < 3) suffixes[kind] = line.vocalsSuffix;
 						if(kind > 1) continue;
 						for(note in (line.notes:Array<Dynamic>))
 						{
@@ -367,6 +403,12 @@ class ModImporter
 					var focus:Array<{t:Float, player:Bool}> = [];
 					var changes:Array<{t:Float, bpm:Float}> = [{t: 0, bpm: meta.bpm ?? 100}];
 					var events:Array<Dynamic> = chart.events ?? [];
+					if(FileSystem.exists('$source/events.json'))
+					{
+						var extra:Array<Dynamic> = read('$source/events.json').events ?? [];
+						events = events.concat(extra);
+						events.sort((a, b) -> Reflect.compare((a.time:Float), (b.time:Float)));
+					}
 					for(event in events)
 					{
 						if(event.name == 'Camera Movement')
@@ -382,23 +424,23 @@ class ModImporter
 					var label = difficulty.charAt(0).toUpperCase() + difficulty.substr(1);
 					if(!difficulties.contains(label)) difficulties.push(label);
 					icons.set(song, names[0]);
-					copy('$source/song/Voices-${names[1]}.ogg', root + 'songs/$song/Voices-Player.ogg');
-					copy('$source/song/Voices-${names[0]}.ogg', root + 'songs/$song/Voices-Opponent.ogg');
+					for(side in [{kind: 1, label: 'Player'}, {kind: 0, label: 'Opponent'}])
+					{
+						var suffix = suffixes[side.kind].length > 0 ? suffixes[side.kind] : '-' + names[side.kind];
+						copy('$source/song/Voices$suffix.ogg', root + 'songs/$song/Voices-${side.label}.ogg');
+					}
 				}
-				copy('$source/song/Inst.ogg', root + 'songs/$song/Inst.ogg');
-				copy('$source/song/Voices.ogg', root + 'songs/$song/Voices.ogg');
 				imported.push(song);
 			});
 		}
-		for(file in list(root + 'data/characters'))
-			if(file.endsWith('.xml'))
+		for(file in files(root + 'data/characters/', '.xml'))
 				guard(file, errors, () -> {
 					var char = element(root + 'data/characters/$file');
 					var name = file.substr(0, file.length - 4);
 					var animations:Array<Dynamic> = [for(anim in char.elementsNamed('anim')) {anim: anim.get('name'), name: anim.get('anim'), fps: number(anim, 'fps', 24),
 						loop: anim.get('loop') == 'true', indices: indices(anim.get('indices')), offsets: [number(anim, 'x', 0), number(anim, 'y', 0)]}];
 					var color = Std.parseInt('0x' + (char.get('color') ?? '#A1A1A1').replace('#', ''));
-					character(root, file, 'characters/' + (char.get('sprite') ?? name), animations, {scale: number(char, 'scale', 1), sing: number(char, 'holdTime', 4), icon: char.get('icon') ?? name,
+					character(root, file, atlas(root, char.get('sprite') ?? name), animations, {scale: number(char, 'scale', 1), sing: number(char, 'holdTime', 4), icon: char.get('icon') ?? name,
 						position: [number(char, 'x', 0), number(char, 'y', 0)], camera: [number(char, 'camx', 0), number(char, 'camy', 0)], flip: char.get('flipX') == 'true',
 						pixel: char.get('antialiasing') == 'false', color: [(color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF]});
 				});
