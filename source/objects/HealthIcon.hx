@@ -27,8 +27,9 @@ class HealthIcon extends FlxSprite
 		if(this.char != char) {
 			var name:String = 'icons/' + char;
 			if(!Paths.fileExists('images/' + name + '.png', IMAGE)) name = 'icons/icon-' + char;
+			if(!Paths.fileExists('images/' + name + '.png', IMAGE)) name = 'icons/' + char + '/icon';
 			if(!Paths.fileExists('images/' + name + '.png', IMAGE)) name = 'icons/icon-face';
-			
+
 			var graphic = Paths.image(name, allowGPU);
 			if(graphic == null) graphic = Paths.image('icons/icon-face', allowGPU);
 			if(graphic == null)
