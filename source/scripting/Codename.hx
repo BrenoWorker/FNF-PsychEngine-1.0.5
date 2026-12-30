@@ -69,7 +69,10 @@ class Codename
 			folder(root + 'songs');
 			for(dir in list(root + 'songs'))
 				if(Paths.formatToSongPath(dir) == song) folder(root + 'songs/$dir/scripts');
-			add(root + 'data/stages/' + PlayState.curStage + '.hx');
+			var stage = PlayState.curStage.startsWith('cne-') ? PlayState.curStage.substr(4) : PlayState.curStage;
+			add(root + 'data/stages/$stage.hx');
+			for(character in [play.gf, play.dad, play.boyfriend])
+				if(character != null) add(root + 'data/characters/${character.curCharacter}.hx', character);
 			for(type in types) add(root + 'data/notes/$type.hx');
 			for(event in play.eventNotes)
 				if(event.event.startsWith('CNE:')) add(root + 'data/events/' + event.event.substr(4) + '.hx');
@@ -77,7 +80,7 @@ class Codename
 		call('create');
 	}
 
-	public function add(path:String)
+	public function add(path:String, ?parent:Dynamic)
 	{
 		if(loaded.contains(path) || !FileSystem.exists(path)) return;
 		loaded.push(path);
@@ -85,13 +88,15 @@ class Codename
 		{
 			var script = new HScript(null, path, null, true);
 			var interp = new CodenameInterp(shared, statics);
-			interp.parentInstance = play;
+			interp.parentInstance = parent ?? play;
+			interp.play = play;
 			interp.showPosOnLog = false;
 			for(key => value in script.interp.variables) interp.variables.set(key, value);
 			script.interp = interp;
 			var exported:Array<String> = [];
 			script.scriptCode = prepare(script.scriptCode, exported);
 			expose(script);
+			if(parent != null) script.set('character', parent);
 			script.execute();
 			for(name in exported) shared.set(name, script.interp.variables.get(name));
 			scripts.push(script);
@@ -125,6 +130,8 @@ class Codename
 		script.set('FunkinSprite', CodenameSprite);
 		script.set('FunkinText', flixel.text.FlxText);
 		script.set('CoolUtil', CoolUtil);
+		script.set('Options', {gameplayShaders: ClientPrefs.data.shaders, downscroll: ClientPrefs.data.downScroll,
+			antialiasing: ClientPrefs.data.antialiasing, ghostTapping: ClientPrefs.data.ghostTapping, flashingMenu: ClientPrefs.data.flashing});
 		script.set('stage', {getSprite: (name:String) -> MusicBeatState.getVariables().get(name)});
 		script.set('strumLines', {members: [
 			{members: play.opponentStrums.members, characters: [play.dad], cpu: true},
@@ -279,6 +286,7 @@ class CodenameInterp extends CustomInterp
 	static final aliases:Map<String, String> = ['misses' => 'songMisses', 'accuracy' => 'ratingPercent', 'scrollSpeed' => 'songSpeed', 'cpuStrums' => 'opponentStrums'];
 	var shared:Map<String, Dynamic>;
 	var statics:Map<String, Dynamic>;
+	public var play:PlayState;
 
 	public function new(shared:Map<String, Dynamic>, statics:Map<String, Dynamic>)
 	{
@@ -301,6 +309,8 @@ class CodenameInterp extends CustomInterp
 		if(id == 'inst' || aliases.exists(id)) return read(id);
 		var stored = MusicBeatState.getVariables();
 		if(stored.exists(id)) return stored.get(id);
+		if(parentInstance != play && !_instanceFields.contains(id) && Type.getInstanceFields(PlayState).contains(id))
+			return Reflect.getProperty(play, id);
 		return super.resolve(id);
 	}
 
