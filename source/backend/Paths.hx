@@ -393,6 +393,7 @@ class Paths
 	static public function getMultiAtlas(keys:Array<String>, ?parentFolder:String = null, ?allowGPU:Bool = true):FlxAtlasFrames
 	{
 		var parentFrames:FlxAtlasFrames = Paths.getAtlas(keys[0].trim());
+		if(parentFrames == null) return null;
 		if(keys.length > 1)
 		{
 			var original:FlxAtlasFrames = parentFrames;
